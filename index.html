@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fastest Route · Free</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Fastest Route">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="theme-color" content="#0a6cff">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+:root{--bg:#fff;--fg:#14213d;--mute:#6b7280;--line:#e5e7eb;--accent:#0a6cff;--card:#fff;--warn:#d93025}
+@media (prefers-color-scheme:dark){:root{--bg:#10151f;--fg:#eef2f8;--mute:#9aa5b8;--line:#263044;--card:#171e2b}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:var(--bg);color:var(--fg)}
+#map{position:fixed;inset:0}
+.top{position:fixed;left:0;right:0;top:0;z-index:1000;padding:calc(env(safe-area-inset-top,0px) + 10px) 12px 0}
+.search{display:flex;gap:8px;background:var(--card);border-radius:14px;padding:8px;box-shadow:0 4px 18px rgba(0,0,0,.25)}
+.search input{flex:1;min-width:0;border:0;outline:0;background:transparent;color:var(--fg);font-size:16px;padding:8px}
+button{font:inherit;border:0;border-radius:10px;padding:10px 14px;background:var(--accent);color:#fff;font-weight:600}
+button.ghost{background:transparent;color:var(--accent);border:1px solid var(--line)}
+.sheet{position:fixed;left:0;right:0;bottom:0;z-index:1000;background:var(--card);border-radius:20px 20px 0 0;padding:16px 16px calc(env(safe-area-inset-bottom,0px) + 16px);box-shadow:0 -6px 24px rgba(0,0,0,.25)}
+.eta{font-size:34px;font-weight:700;letter-spacing:-.02em}
+.sub{color:var(--mute);margin-top:2px;font-size:14px}
+.heavy{color:var(--warn);font-weight:600}
+.routes{display:flex;gap:8px;margin:12px 0;overflow-x:auto}
+.chip{flex:0 0 auto;border:1px solid var(--line);border-radius:12px;padding:8px 12px;font-size:14px;background:transparent;color:var(--fg);font-weight:400}
+.chip.on{border-color:var(--accent);background:rgba(10,108,255,.1)}
+.row{display:flex;gap:8px}.row button{flex:1}
+.msg{color:var(--mute);font-size:15px}
+.key{font-size:13px;color:var(--mute);margin-top:8px;text-decoration:underline;background:none;padding:0;border:0;font-weight:400}
+.banner{background:rgba(10,108,255,.12);border:1px solid var(--accent);border-radius:12px;padding:10px 12px;margin:10px 0;display:flex;gap:10px;align-items:center;justify-content:space-between;font-size:15px}
+.banner button{padding:8px 12px;flex:0 0 auto}
+.me{width:16px;height:16px;border-radius:50%;background:var(--accent);border:3px solid #fff;box-shadow:0 0 0 6px rgba(10,108,255,.25)}
+.results{margin-top:6px;background:var(--card);border-radius:12px;box-shadow:0 4px 18px rgba(0,0,0,.25);overflow:hidden}
+.results div{padding:12px 14px;border-bottom:1px solid var(--line);font-size:15px}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div class="top">
+  <form class="search" id="f">
+    <input id="q" placeholder="Where to?" autocomplete="off" enterkeyhint="search">
+    <button>Go</button>
+  </form>
+  <div class="results" id="res" hidden></div>
+</div>
+<div class="sheet">
+  <div class="msg" id="msg">Finding your location…</div>
+  <div id="info" hidden>
+    <div class="eta" id="eta"></div>
+    <div class="sub" id="sub"></div>
+    <div class="sub" id="st"></div>
+    <div class="banner" id="banner" hidden><span id="bt"></span><button id="sw">Switch</button></div>
+    <div class="routes" id="routes"></div>
+    <div class="row">
+      <button id="ext">Open in Maps app</button>
+      <button class="ghost" id="clear">Clear</button>
+    </div>
+  </div>
+  <button class="key" id="key"></button>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const NORMAL=5*60*1000, HEAVY=60*1000;
+const getTok=()=>{try{return localStorage.getItem('ttkey')||''}catch{return ''}};
+let me=null,meMk=null,dest=null,destMk=null,routes=[],best=0,lines=[],timer=null,centered=false,altIdx=-1;
+
+const map=L.map('map',{zoomControl:false}).setView([3.1,101.6],11);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+const fmtT=s=>{const m=Math.round(s/60);return m<60?m+' min':Math.floor(m/60)+' h '+(m%60)+' min'};
+const fmtD=m=>m>=1000?(m/1000).toFixed(1)+' km':Math.round(m)+' m';
+const nowT=()=>new Date().toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
+
+function paintKey(){$('key').textContent=getTok()?'Live traffic on (TomTom free key) · change':'Optional: add a free TomTom key for live traffic'}
+$('key').onclick=()=>{
+  const t=prompt('Paste your free TomTom API key. Leave empty to turn live traffic off.',getTok());
+  if(t===null)return;
+  try{localStorage.setItem('ttkey',t.trim())}catch{}
+  paintKey();if(dest)route(true,false);
+};
+paintKey();
+
+// ---- GPS ----
+if(!navigator.geolocation){$('msg').textContent='This browser has no GPS support.'}
+else navigator.geolocation.watchPosition(p=>{
+  me=[p.coords.latitude,p.coords.longitude];
+  if(!meMk)meMk=L.marker(me,{icon:L.divIcon({className:'',html:'<div class="me"></div>',iconSize:[16,16]})}).addTo(map);
+  else meMk.setLatLng(me);
+  if(!centered){map.setView(me,14);centered=true;if(!dest)$('msg').textContent='Search or tap the map to set a destination.'}
+},e=>{
+  $('msg').textContent=e.code===1?'Location blocked. In iPhone Settings > Privacy > Location Services > Safari Websites, choose While Using, then reload.':'Could not get your location. Try again outdoors or check signal.';
+},{enableHighAccuracy:true,maximumAge:5000,timeout:20000});
+
+// ---- Destination (Nominatim search, or tap the map) ----
+function setDest(ll,label){
+  dest=ll;
+  if(destMk)destMk.setLatLng(ll);else destMk=L.marker(ll).addTo(map);
+  if(label)destMk.bindPopup(label);
+  route(true,false);
+}
+map.on('click',e=>{$('res').hidden=true;setDest([e.latlng.lat,e.latlng.lng])});
+$('f').onsubmit=async e=>{
+  e.preventDefault();const q=$('q').value.trim();if(!q)return;
+  const r=$('res');r.hidden=false;r.innerHTML='<div>Searching…</div>';
+  try{
+    const near=me?`&viewbox=${me[1]-.5},${me[0]+.5},${me[1]+.5},${me[0]-.5}`:'';
+    const j=await (await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=5&q='+encodeURIComponent(q)+near)).json();
+    if(!j.length){r.innerHTML='<div>No results. Try a fuller address.</div>';return}
+    r.innerHTML='';
+    j.forEach(x=>{const d=document.createElement('div');d.textContent=x.display_name;
+      d.onclick=()=>{r.hidden=true;setDest([+x.lat,+x.lon],x.display_name)};r.appendChild(d)});
+  }catch{r.innerHTML='<div>Search failed. Check your connection.</div>'}
+};
+
+// ---- Routing: OSRM (free, no key) or TomTom free tier (live traffic) ----
+async function fetchRoutes(){
+  const tok=getTok();
+  if(tok){
+    const u=`https://api.tomtom.com/routing/1/calculateRoute/${me[0]},${me[1]}:${dest[0]},${dest[1]}/json?key=${encodeURIComponent(tok)}&traffic=true&routeType=fastest&maxAlternatives=2&travelMode=car`;
+    const j=await (await fetch(u)).json();
+    if(!j.routes||!j.routes.length)throw new Error('TomTom');
+    return {live:true,list:j.routes.map(r=>({dur:r.summary.travelTimeInSeconds,
+      stat:r.summary.noTrafficTravelTimeInSeconds||r.summary.travelTimeInSeconds,dist:r.summary.lengthInMeters,
+      pts:r.legs.flatMap(l=>l.points.map(p=>[p.latitude,p.longitude]))}))};
+  }
+  const u=`https://router.project-osrm.org/route/v1/driving/${me[1]},${me[0]};${dest[1]},${dest[0]}?alternatives=true&overview=full&geometries=geojson`;
+  const j=await (await fetch(u)).json();
+  if(j.code!=='Ok')throw new Error('OSRM');
+  return {live:false,list:j.routes.map(r=>({dur:r.duration,stat:r.duration,dist:r.distance,pts:r.geometry.coordinates.map(c=>[c[1],c[0]])}))};
+}
+const matches=(x,old)=>{const m=L.latLng(x.pts[x.pts.length>>1]);return old.pts.some(p=>m.distanceTo(p)<300)};
+
+async function route(fit,auto){
+  clearTimeout(timer);
+  if(!me){$('msg').textContent='Waiting for your GPS fix…';timer=setTimeout(()=>route(fit,auto),3000);return}
+  if(!auto){$('msg').hidden=false;$('info').hidden=true;$('msg').textContent='Finding the fastest route…'}
+  let next=NORMAL;
+  try{
+    const {live,list}=await fetchRoutes();
+    const old=routes[best];routes=list;
+    const fast=routes.reduce((b,x,i)=>x.dur<routes[b].dur?i:b,0);
+    best=fast;altIdx=-1;$('banner').hidden=true;
+    if(auto&&old){
+      const m=routes.findIndex(x=>matches(x,old));
+      if(m>=0){best=m;const save=routes[m].dur-routes[fast].dur;
+        if(fast!==m&&save>=60){altIdx=fast;$('bt').textContent='Faster route found: saves '+fmtT(save)+' with current traffic.';$('banner').hidden=false}}
+      else{$('bt').textContent='Your route changed.';$('banner').hidden=false}
+    }
+    const b=routes[best],delay=b.dur-b.stat;
+    const heavy=live&&b.stat>0&&b.dur/b.stat>=1.25&&delay>=300;   // heavy: 25%+ slower and 5+ min delay
+    if(heavy)next=HEAVY;
+    draw(fit,live,heavy,delay,next);
+  }catch(err){
+    if(!auto)$('msg').textContent='No drivable route found, or the traffic key was rejected.';
+  }
+  timer=setTimeout(()=>route(false,true),next);
+}
+
+function draw(fit,live,heavy,delay,next){
+  lines.forEach(l=>l.remove());lines=[];
+  routes.forEach((x,i)=>{if(i===best)return;
+    const l=L.polyline(x.pts,{color:'#8c98ad',weight:6,opacity:.8}).addTo(map);
+    l.on('click',()=>{best=i;$('banner').hidden=true;draw(false,live,heavy,delay,next)});lines.push(l)});
+  const bl=L.polyline(routes[best].pts,{color:'#0a6cff',weight:8}).addTo(map);lines.push(bl);
+  if(fit)map.fitBounds(bl.getBounds(),{paddingTopLeft:[20,90],paddingBottomRight:[20,290]});
+  const b=routes[best];
+  const fast=routes.reduce((k,x,i)=>x.dur<routes[k].dur?i:k,0);
+  $('eta').textContent=fmtT(b.dur);
+  $('sub').textContent=fmtD(b.dist)+' · arrive '+new Date(Date.now()+b.dur*1000).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})+(best===fast?' · fastest':'');
+  $('st').innerHTML=(heavy?'<span class="heavy">Heavy traffic: +'+fmtT(delay)+'. Checking every minute.</span>'
+    :live?(delay>=60?'Light delay of '+fmtT(delay)+' from traffic. ':'Traffic is clear. ')+'Next check in 5 min.'
+    :'No traffic data (free routing). Next check in 5 min.')+' Updated '+nowT();
+  $('routes').innerHTML='';
+  routes.map((x,i)=>[x,i]).sort((a,c)=>a[0].dur-c[0].dur).forEach(([x,i],n)=>{
+    const c=document.createElement('button');c.className='chip'+(i===best?' on':'');
+    c.textContent=(n===0?'Fastest ':'Option ')+fmtT(x.dur)+' / '+fmtD(x.dist);
+    c.onclick=()=>{best=i;$('banner').hidden=true;draw(false,live,heavy,delay,next)};$('routes').appendChild(c)});
+  $('msg').hidden=true;$('info').hidden=false;
+}
+$('sw').onclick=()=>{if(altIdx>=0){best=altIdx;$('banner').hidden=true;draw(false,false,false,0,NORMAL);route(false,true)}};
+
+$('ext').onclick=()=>{
+  if(!dest||!me)return;
+  const ios=/iPhone|iPad/.test(navigator.userAgent);
+  location.href=ios?`https://maps.apple.com/?saddr=${me[0]},${me[1]}&daddr=${dest[0]},${dest[1]}&dirflg=d`
+    :`https://www.google.com/maps/dir/?api=1&origin=${me[0]},${me[1]}&destination=${dest[0]},${dest[1]}&travelmode=driving`;
+};
+$('clear').onclick=()=>{
+  clearTimeout(timer);dest=null;routes=[];best=0;
+  lines.forEach(l=>l.remove());lines=[];
+  if(destMk){destMk.remove();destMk=null}
+  $('info').hidden=true;$('msg').hidden=false;$('msg').textContent='Search or tap the map to set a destination.';
+  if(me)map.setView(me,14);
+};
+</script>
+</body>
+</html>
